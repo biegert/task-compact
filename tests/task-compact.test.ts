@@ -5,14 +5,14 @@ import { expect, mock, test } from 'claude-code/testing'
 const TOOL = 'mcp__task-compact__compact'
 
 type $ = Engine
-type World = { context: number; threshold?: number; commands: string[]; prompts: string[]; toasts: string[] }
+type World = { context: number; threshold?: number; commands: string[]; prompts: string[]; toasts: string[]; summaries: (string | undefined)[] }
 
 /**
  * The engine beneath the plugin: each model response reports `context` tokens, auto-compaction runs at `threshold`
- * (off where undefined); compactions, prompts and toasts are recorded.
+ * (off where undefined); compactions, what each summarizer is told, prompts and toasts are recorded.
  */
 function world(on: On): World {
-  const w: World = { context: 0, threshold: 1_000_000, commands: [], prompts: [], toasts: [] }
+  const w: World = { context: 0, threshold: 1_000_000, commands: [], prompts: [], toasts: [], summaries: [] }
   on('session.usage', () => ({
     value: {
       startedAt: 0,
@@ -39,6 +39,10 @@ function world(on: On): World {
     w.toasts.push(e.text)
     return { value: undefined }
   })
+  on('session.compact', ($, e) => {
+    w.summaries.push(e.instructions)
+    return { messages: e.messages }
+  })
   return w
 }
 
@@ -51,6 +55,9 @@ async function step($: $, w: World, context: number, agentId?: string) {
 
 const endTurn = ($: $, isAborted = false) =>
   $.turn.complete({ answer: '', durationMs: 1, isAborted, turnId: 't1', reason: isAborted ? 'aborted' : 'answer' })
+
+/** The transcript a compaction runs over. */
+const messages = [{ role: 'user' as const, text: 'hello', toolUses: [] }]
 
 const schedule = ($: $, next_steps?: string) =>
   $.tool.call({ tool: TOOL, instructions: 'keep the plan', ...(next_steps ? { next_steps } : {}) })
@@ -80,6 +87,37 @@ test('a scheduled compaction runs /compact with the instructions once the turn e
   expect(w.commands).toEqual(['/compact keep the plan'])
   expect(w.prompts).toHaveLength(1)
   expect(w.prompts[0]).toContain('write the tests')
+})
+
+test('the prompt after a compaction keeps the conversation in its language and resumes at the first step still open', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on)
+  await schedule($, 'write the tests')
+  await endTurn($)
+  await clock.settle()
+  expect(w.prompts[0]).toContain('language and form of address')
+  expect(w.prompts[0]).toContain('still open')
+})
+
+test('every compaction of the main conversation tells the summarizer to keep its language, the form of address and what the user asked for', async ($, on) => {
+  const w = world(on)
+  await $.session.compact({ trigger: 'manual', messages, instructions: 'keep the plan' })
+  await $.session.compact({ trigger: 'auto', messages })
+  await $.session.compact({ trigger: 'precompute', messages })
+  expect(w.summaries).toHaveLength(3)
+  expect(w.summaries[0]).toStartWith('keep the plan\n\n')
+  for (const told of w.summaries) {
+    expect(told).toContain('language')
+    expect(told).toContain('addresses the user')
+    expect(told).toContain('word for word')
+  }
+})
+
+test("a subagent's compaction is told only what it was given", async ($, on) => {
+  const w = world(on)
+  await $.session.compact({ trigger: 'auto', messages, agentId: 'a1' })
+  await $.session.compact({ trigger: 'auto', messages, agentId: 'a1', instructions: 'keep the brief' })
+  expect(w.summaries).toEqual([undefined, 'keep the brief'])
 })
 
 test('without next steps the session compacts and then waits for the user', async ($, on) => {

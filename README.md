@@ -4,6 +4,8 @@ A Claude Code plugin that lets the model compact its conversation between tasks,
 
 Auto-compaction runs when the context fills up, wherever the work happens to be. task-compact gives the main session a `compact` tool, which the model calls after it finishes a chunk of work. When the turn ends, `/compact` runs with the model's own instructions for the summary. The model's next steps then come back as a prompt, so the work continues without you.
 
+After a compaction, the model knows only what the summary says. task-compact therefore asks every summary to keep the language you work in, how the model addresses you, and what you asked for in your own words.
+
 ## Install
 
 At the prompt of a Claude Code terminal session, run:
@@ -22,7 +24,7 @@ claude plugin install task-compact --marketplace biegert/task-compact
 
 In the desktop app, `/plugin` does not run. Click **+** next to the prompt box, then **Plugins**, then **Add marketplace** with `biegert/task-compact`, then **Add plugin**.
 
-Tested with Claude Code 2.1.309.
+Tested with Claude Code 2.1.332 and 2.1.341.
 
 ## The compact tool
 
@@ -35,8 +37,21 @@ The main session gets one tool, `mcp__task-compact__compact`:
 
 - Compaction runs when the turn ends, not when the model calls the tool. Tool calls made after the model schedules a compaction still run.
 - Without `next_steps`, the session compacts and then waits for you.
+- The model may finish some of its next steps before the turn ends. The prompt therefore tells it to continue with the first step that is still open.
 - If you interrupt the turn, the plugin cancels the scheduled compaction and shows a notice.
 - Subagents cannot call the tool.
+
+## What every summary keeps
+
+The plugin adds three requests to every compaction of the main conversation. They apply when you run `/compact`, when auto-compaction runs, and when the model schedules a compaction:
+
+- The summary is written in the language that you and the model write to each other in.
+- The first line of the summary names that language and says how the model addresses you, formally or informally.
+- The summary quotes word for word every instruction, constraint, and decision of yours that still applies.
+
+The requests follow any instructions that you or the model give for the summary. The prompt that resumes the work tells the model to keep to the language and the form of address that the summary names.
+
+The plugin leaves the compaction of a subagent's conversation unchanged.
 
 ## Reminders before auto-compaction
 

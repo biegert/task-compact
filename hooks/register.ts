@@ -5,12 +5,18 @@
 // its next steps come back as a prompt, so work resumes without the user.
 // Once the context reaches each of MARKS, a share of the size at which
 // auto-compaction runs, one tool result carries a reminder that it is near.
+//
+// A summary is all the model has of the conversation afterwards. Every
+// compaction of the main conversation, whoever starts it, is told KEEP, so the
+// model goes on in the user's language and by what the user asked for.
 import type { EngineInterface, Register, ModelUsage } from 'claude-code'
 
 type $ = EngineInterface
 
 const TOOL = 'mcp__task-compact__compact'
 const MARKS = [0.7, 0.9]
+const KEEP =
+  'Write the summary in the language the user and the assistant write to each other in. Before its first section, put one line that names that language and says how the assistant addresses the user (formal or informal, where the language has both). Quote word for word every instruction, constraint and decision of the user that still applies.'
 
 type Request = { instructions: string; next_steps?: string }
 
@@ -38,7 +44,9 @@ function reminder(n: number) {
 async function compact($: $, r: Request) {
   await $.command.run({ command: 'compact', args: r.instructions })
   if (r.next_steps) {
-    await $.prompt.submit({ text: `Context was compacted between tasks, as you scheduled. Continue with your next steps:\n\n${r.next_steps}` })
+    await $.prompt.submit({
+      text: `Context was compacted between tasks, as you scheduled. Write to the user in the language and form of address the summary names. You wrote the steps below before the compaction: continue with the first one that is still open, and if none is, say so in one line.\n\n${r.next_steps}`,
+    })
   }
 }
 
@@ -99,6 +107,10 @@ export const register: Register = on => {
     reminded = n
     return { ...r, context: [...(r.context ?? []), reminder(n)] }
   })
+
+  on('session.compact', ($, e, next) =>
+    e.agentId === undefined ? next({ ...e, instructions: e.instructions ? `${e.instructions}\n\n${KEEP}` : KEEP }) : next(e),
+  )
 
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
