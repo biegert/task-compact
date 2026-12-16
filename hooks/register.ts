@@ -20,8 +20,12 @@ const KEEP =
 
 type Request = { instructions: string; next_steps?: string }
 
-// What the model scheduled this turn.
+// What the model scheduled last, until a compaction has served it.
 let pending: Request | undefined
+// The arguments of the plugin's own /compact while it waits for the session to be idle or runs.
+let queued: string | undefined
+// The request the plugin's own /compact has just served.
+let compacted: Request | undefined
 // The main conversation's size as of its last model response.
 let tokens = 0
 // The size at which auto-compaction runs, as of the main session's last turn; undefined while it is off.
@@ -41,12 +45,39 @@ function reminder(n: number) {
     : `Context is at ${k(tokens)} tokens; auto-compaction is close. Wrap up the current step and call ${TOOL} now.`
 }
 
-async function compact($: $, r: Request) {
-  await $.command.run({ command: 'compact', args: r.instructions })
-  if (r.next_steps) {
-    await $.prompt.submit({
-      text: `Context was compacted between tasks, as you scheduled. Write to the user in the language and form of address the summary names. You wrote the steps below before the compaction: continue with the first one that is still open, and if none is, say so in one line.\n\n${r.next_steps}`,
-    })
+// `wait: false`: a notification may have started a turn first, and the steps go stale if they wait for it to end.
+const resume = ($: $, outcome: string, steps: string) =>
+  $.prompt.submit({
+    text: `${outcome} You wrote the steps below beforehand: continue with the first one that is still open, and if none is, say so in one line.\n\n${steps}`,
+    wait: false,
+  })
+
+const resumeCompacted = async ($: $, r: Request | undefined) => {
+  if (r?.next_steps) {
+    await resume($, 'Context was compacted between tasks, as you scheduled. Write to the user in the language and form of address the summary names.', r.next_steps)
+  }
+}
+
+async function compact($: $, args: string) {
+  queued = args
+  let reason = 'no summary was made'
+  try {
+    await $.command.run({ command: 'compact', args })
+  } catch (err) {
+    reason = String(err)
+  } finally {
+    queued = undefined
+  }
+  const failed = pending
+  pending = undefined
+  if (!failed) {
+    const r = compacted
+    compacted = undefined
+    return resumeCompacted($, r)
+  }
+  $.ui.toast(`Scheduled compaction failed: ${reason}`)
+  if (failed.next_steps) {
+    await resume($, 'The compaction you scheduled failed, so the conversation is unchanged. Schedule it again at the next task boundary.', failed.next_steps)
   }
 }
 
@@ -108,20 +139,31 @@ export const register: Register = on => {
     return { ...r, context: [...(r.context ?? []), reminder(n)] }
   })
 
-  on('session.compact', ($, e, next) =>
-    e.agentId === undefined ? next({ ...e, instructions: e.instructions ? `${e.instructions}\n\n${KEEP}` : KEEP }) : next(e),
-  )
+  on('session.compact', async ($, e, next) => {
+    if (e.agentId !== undefined) return next(e)
+    const isOwn = queued !== undefined && e.trigger === 'manual' && e.instructions?.trim() === queued.trim()
+    const request = e.trigger === 'precompute' ? undefined : pending
+    if (isOwn && !request) return { skip: 'The scheduled compaction is no longer needed.' }
+    const instructions = [isOwn ? undefined : e.instructions, request?.instructions, KEEP].filter(Boolean).join('\n\n')
+    const r = await next({ ...e, instructions })
+    if (!request || r.skip !== undefined) return r
+    pending = undefined
+    if (isOwn) compacted = request
+    else $.clock.after(0, () => void resumeCompacted($, request).catch(err => $.ui.toast(`Could not resume: ${err}`)))
+    return r
+  })
 
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
     if (e.agentId !== undefined || !pending) return r
-    const scheduled = pending
-    pending = undefined
     if (e.isAborted) {
+      pending = undefined
       $.ui.toast('Scheduled compaction cancelled: the turn was interrupted.')
-    } else {
+    } else if (queued === undefined) {
+      // A /compact that already waits takes the latest request when it runs.
+      const { instructions } = pending
       // From a timer, not this hook: the turn waits on its hooks, and /compact queues until the session is idle.
-      $.clock.after(0, () => void compact($, scheduled).catch(err => $.ui.toast(`Scheduled compaction failed: ${err}`)))
+      $.clock.after(0, () => void compact($, instructions).catch(err => $.ui.toast(`Could not resume: ${err}`)))
     }
     return r
   })

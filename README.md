@@ -24,7 +24,7 @@ claude plugin install task-compact --marketplace biegert/task-compact
 
 In the desktop app, `/plugin` does not run. Click **+** next to the prompt box, then **Plugins**, then **Add marketplace** with `biegert/task-compact`, then **Add plugin**.
 
-Tested with Claude Code 2.1.332 and 2.1.341.
+Tested with Claude Code 2.1.332 and 2.1.347.
 
 ## The compact tool
 
@@ -36,9 +36,13 @@ The main session gets one tool, `mcp__task-compact__compact`:
 | `next_steps` | No | What the model does after compaction. The plugin submits it as a prompt once compaction finishes. |
 
 - Compaction runs when the turn ends, not when the model calls the tool. Tool calls made after the model schedules a compaction still run.
+- A notification, for example from a background agent, can start a turn right after the compaction. The next steps then enter that turn. Claude Code 2.1.332 does not support this yet: there they wait until that turn ends.
+- The model can schedule again while a compaction waits for the session to be idle. The session still compacts once, with the latest instructions and next steps.
+- If you or auto-compaction compact the conversation first, that compaction takes the place of the scheduled one.
+- If the compaction fails, the plugin shows a notice, and the prompt with the next steps tells the model that the conversation is unchanged.
 - Without `next_steps`, the session compacts and then waits for you.
 - The model may finish some of its next steps before the turn ends. The prompt therefore tells it to continue with the first step that is still open.
-- If you interrupt the turn, the plugin cancels the scheduled compaction and shows a notice.
+- If you interrupt a turn while a compaction is scheduled or waiting, the plugin cancels the compaction and shows a notice.
 - Subagents cannot call the tool.
 
 ## What every summary keeps
